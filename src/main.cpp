@@ -1,4 +1,5 @@
 #include <iostream>
+#include <optional>
 #include <tl/expected.hpp>
 
 enum class RoastLevel : int
@@ -26,6 +27,12 @@ struct Coffee
     GrindedBeans grind;
     double temparature{};
     int pressure{};
+};
+
+struct Water
+{
+    double temperature{};
+    double ph{};
 };
 
 struct Error
@@ -69,18 +76,19 @@ class ICoffeeMachine
 {
 public:
     virtual ~ICoffeeMachine() = default;
-    virtual tl::expected<Coffee, Error> brew(GrindedBeans beans) const = 0;
+    virtual tl::expected<Coffee, Error> brew(GrindedBeans beans, Water water) const = 0;
 };
 
 class AdvancedMachine : public ICoffeeMachine
 {
 public:
-    explicit AdvancedMachine(int pressure) : m_pressure(pressure) {}
-    explicit AdvancedMachine(double temperature) : m_temperature(temperature) {}
+    AdvancedMachine(int pressure) : m_pressure(pressure) {}
+    AdvancedMachine(double temperature) : m_temperature(temperature) {}
     AdvancedMachine(int pressure, double temperature) : m_pressure(pressure), m_temperature(temperature) {}
 
-    tl::expected<Coffee, Error> brew(GrindedBeans beans) const override
+    tl::expected<Coffee, Error> brew(GrindedBeans beans, Water water) const override
     {
+        std::cout << "water temperature " << water.temperature << " pH " << water.ph << std::endl;
         std::cout << "brew with temperature " << m_temperature << " pressure " << m_pressure << std::endl;
         return Coffee{beans, m_temperature, m_pressure};
     }
@@ -92,8 +100,9 @@ public:
 class SimpleMachine : public ICoffeeMachine
 {
 public:
-    tl::expected<Coffee, Error> brew(GrindedBeans beans) const override
+    tl::expected<Coffee, Error> brew(GrindedBeans beans, Water water) const override
     {
+        std::cout << "water temperature " << water.temperature << " pH " << water.ph << std::endl;
         std::cout << "brew" << std::endl;
         return Coffee{beans, m_temperature, m_pressure};
     }
@@ -102,71 +111,94 @@ public:
     double m_temperature{93};
 };
 
-class Exec
-{
-public:
-    explicit Exec(std::function<tl::expected<Coffee, Error>()> func) : m_func(func) {}
-    tl::expected<Coffee, Error> make()
-    {
-        return m_func();
-    }
-
-private:
-    std::function<tl::expected<Coffee, Error>()> m_func;
-};
+using Boiler = std::function<tl::expected<Water, Error>()>;
+using Brewer = std::function<tl::expected<Coffee, Error>(Water)>;
 
 class Barista
 {
 public:
-    explicit Barista(Exec exec) : m_exec(exec) {}
-    bool make()
+    explicit Barista(Brewer brewer) : m_brewer(brewer)
     {
-        if (auto result = m_exec.make(); result.has_value())
+        m_boiler = []() { return Water{20, 9}; };
+    }
+
+    Barista(Boiler boiler, Brewer brewer) : m_boiler(boiler), m_brewer(brewer) {}
+
+    void prepare()
+    {
+        if (auto result = m_boiler(); result.has_value())
         {
-            std::cout << "ready" << std::endl;
+            m_water = result.value();
         }
         else
         {
-            std::cout << "error " << result.error().id << ", details: " << result.error().details << std::endl;
+            std::cout << "Prepare error " << result.error().id << ", details: " << result.error().details << std::endl;
+        }
+    }
+
+    bool brew()
+    {
+        if (!m_water.has_value())
+        {
+            std::cout << "Water is not ready" << std::endl;
+            return false;
+        }
+
+        if (auto result = m_brewer(m_water.value()); !result.has_value())
+        {
+            std::cout << "Brew error " << result.error().id << ", details: " << result.error().details << std::endl;
             return false;
         }
         return true;
     }
 
 private:
-    Exec m_exec;
+    std::optional<Water> m_water;
+    Boiler m_boiler;
+    Brewer m_brewer;
 };
 
 Barista createEspresso(Beans beans)
 {
     SimpleMachine machine;
 
-    return Barista(
-        Exec([beans, machine]() { return grind(beans).map(distribute).map_error(distributeErr).and_then([machine](GrindedBeans beans) { return machine.brew(beans); }); }));
+    return Barista(Brewer([beans, machine](Water water)
+                          { return grind(beans).map(distribute).map_error(distributeErr).and_then([machine, water](GrindedBeans beans) { return machine.brew(beans, water); }); }));
 }
 
 Barista createEspresso(Beans beans, int pressure, double temperature)
 {
     AdvancedMachine machine(pressure, temperature);
 
-    return Barista(Exec(
-        [beans, machine]()
-        {
-            return grind(beans)
-                .or_else([beans](auto err) { return grindRec(beans, err); })               // error, return another expected
-                .map(distribute)                                                           // ok, modify value
-                .map_error(distributeErr)                                                  // error, modify error
-                .and_then([machine](GrindedBeans beans) { return machine.brew(beans); });  // ok, return another expected
-        }));
+    return Barista(Boiler([]() { return Water{20, 7.5}; }),
+                   Brewer(
+                       [beans, machine](Water water)
+                       {
+                           return grind(beans)
+                               .or_else([beans](auto err) { return grindRec(beans, err); })                             // error, return another expected
+                               .map(distribute)                                                                         // ok, modify value
+                               .map_error(distributeErr)                                                                // error, modify error
+                               .and_then([machine, water](GrindedBeans beans) { return machine.brew(beans, water); });  // ok, return another expected
+                       }));
 }
 
 int main()
 {
     {
         std::cout << "[main] Brewing default espresso" << std::endl;
+        Beans beans{RoastLevel::Light, "Costa Rica", "Chinchilla", 18};
+        auto maker = createEspresso(beans);
+        maker.prepare();
+        maker.brew();
+        std::cout << "[main] done" << std::endl;
+    }
+
+    {
+        std::cout << "[main] Brewing default error espresso" << std::endl;
         Beans beans{RoastLevel::Light, "Costa Rica", "Chinchilla", 100};
         auto maker = createEspresso(beans);
-        maker.make();
+        maker.prepare();
+        maker.brew();
         std::cout << "[main] done" << std::endl;
     }
 
@@ -174,7 +206,8 @@ int main()
         std::cout << "Brewing espresso" << std::endl;
         Beans beans{RoastLevel::Light, "Costa Rica", "Chinchilla", 100};
         auto maker = createEspresso(beans, 9, 93.2);
-        maker.make();
+        maker.prepare();
+        maker.brew();
         std::cout << "[main] done" << std::endl;
     }
 
