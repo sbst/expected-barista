@@ -17,18 +17,19 @@ struct Beans
 
 struct GrindedBeans
 {
-    double distributionLevel{0};
+    double distributionLevel{};
 };
 
 struct Coffee
 {
     GrindedBeans grind;
-    double temparature{0};
+    double temparature{};
+    int pressure{};
 };
 
 struct Error
 {
-    int id{0};
+    int id{};
     std::string details;
 };
 
@@ -63,29 +64,62 @@ Error distributeErr(Error err)
     return err;
 }
 
-tl::expected<Coffee, Error> brew(GrindedBeans beans, double temperature)
+class ICoffeeMachine
 {
-    std::cout << "brew" << std::endl;
-    return Coffee{beans, temperature};
-}
+public:
+    virtual ~ICoffeeMachine() = default;
+    virtual tl::expected<Coffee, Error> brew(GrindedBeans beans) = 0;
+};
 
-tl::expected<Coffee, Error> make()
+class AdvancedMachine : public ICoffeeMachine
+{
+public:
+    explicit AdvancedMachine(int pressure) : m_pressure(pressure) {}
+    explicit AdvancedMachine(double temperature) : m_temperature(temperature) {}
+    AdvancedMachine(int pressure, double temperature) : m_pressure(pressure), m_temperature(temperature) {}
+
+    tl::expected<Coffee, Error> brew(GrindedBeans beans) override
+    {
+        std::cout << "brew with temperature " << m_temperature << " pressure " << m_pressure << std::endl;
+        return Coffee{beans, m_temperature, m_pressure};
+    }
+
+    int m_pressure{9};
+    double m_temperature{93};
+};
+
+class SimpleMachine : public ICoffeeMachine
+{
+public:
+    tl::expected<Coffee, Error> brew(GrindedBeans beans) override
+    {
+        std::cout << "brew" << std::endl;
+        return Coffee{beans, m_temperature, m_pressure};
+    }
+
+    int m_pressure{9};
+    double m_temperature{93};
+};
+
+tl::expected<Coffee, Error> make(ICoffeeMachine& machine)
 {
     Beans beans{RoastLevel::Light, "Costa Rica", "Chinchilla"};
-    double temperature = 90;
     return grind(beans, 100)
-        .or_else([beans](auto err) { return grindRec(beans, err); })                        // error, return another expected
-        .map(distribute)                                                                    // ok, modify value
-        .map_error(distributeErr)                                                           // error, modify error
-        .and_then([temperature](GrindedBeans beans) { return brew(beans, temperature); });  // ok, return another expected
+        .or_else([beans](auto err) { return grindRec(beans, err); })                // error, return another expected
+        .map(distribute)                                                            // ok, modify value
+        .map_error(distributeErr)                                                   // error, modify error
+        .and_then([&machine](GrindedBeans beans) { return machine.brew(beans); });  // ok, return another expected
 }
 
 int main()
 {
-    if (auto coffee = make(); coffee.has_value())
+    // AdvancedMachine machine(6, 91);
+    SimpleMachine machine;
+    if (auto coffee = make(machine); coffee.has_value())
     {
         std::cout << "coffee " << coffee.value().grind.distributionLevel << " distributed" << std::endl;
         std::cout << "coffee " << coffee.value().temparature << " temp" << std::endl;
+        std::cout << "coffee " << coffee.value().pressure << " pressure" << std::endl;
     }
     else
     {
